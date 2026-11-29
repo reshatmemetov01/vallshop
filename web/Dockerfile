@@ -17,6 +17,7 @@ COPY vpnresellers /app/vpnresellers
 COPY liogames /app/liogames
 COPY fragment /app/fragment
 COPY roblox /app/roblox
+COPY nsgifts /app/nsgifts
 
 ENV PYTHONPATH=/app
 EXPOSE 8090
