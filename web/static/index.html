@@ -1047,7 +1047,7 @@ function brandBadge(parentTitle){ return BRAND_BADGE[_catKey(parentTitle)] || nu
 
 // Версия картинок: при любой замене обложки/значка увеличиваем — чтобы браузеры
 // не отдавали старую из кеша (у статических файлов один и тот же адрес).
-const ASSET_VER = "4";
+const ASSET_VER = "5";
 function ver(u){ return u ? u + (u.indexOf("?") >= 0 ? "&" : "?") + "v=" + ASSET_VER : u; }
 
 function productCard(p, parentTitle){
