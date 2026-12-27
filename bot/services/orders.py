@@ -483,6 +483,10 @@ async def settle_fragment(session: AsyncSession, order: Order, fragment) -> dict
     if not isinstance(fields, dict):  # повреждённые данные (напр. список) — не падаем
         fields = {}
     try:
+        # TONAPI подтверждает именно отправленное внешнее сообщение.
+        # Это точнее seqno и переживает задержку обновления состояния кошелька.
+        if order.supplier_order_id:
+            fields["message_hash"] = order.supplier_order_id
         res = await asyncio.to_thread(fragment.poll, fields)
     except FragmentError:
         return out  # сеть недоступна — попробуем позже
