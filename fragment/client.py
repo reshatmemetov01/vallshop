@@ -240,9 +240,6 @@ class FragmentClient:
         # определить статус. Бросаем FragmentError: вызывающий код пропустит заказ,
         # а поллер вернёт деньги покупателю по таймауту — и, главное, не упадёт весь
         # цикл, блокируя остальные заказы.
-        seqno_at_send = state.get("seqno_at_send") if isinstance(state, dict) else None
-        if seqno_at_send is None:
-            raise FragmentError("некорректное состояние заказа Fragment (нет seqno_at_send)")
         message_hash = state.get("message_hash") if isinstance(state, dict) else None
         if message_hash:
             try:
@@ -255,6 +252,9 @@ class FragmentClient:
                 # Найденная транзакция относится именно к этому платежу.
                 # Не трактуем неуспешную транзакцию как доставленные звёзды.
                 return {"status": "completed" if tx.get("success") is True else "pending"}
+        seqno_at_send = state.get("seqno_at_send") if isinstance(state, dict) else None
+        if seqno_at_send is None:
+            raise FragmentError("некорректное состояние заказа Fragment (нет seqno_at_send)")
         try:
             wi = self._wallet_info()
             cur = self.tonapi.seqno(wi["address"])
