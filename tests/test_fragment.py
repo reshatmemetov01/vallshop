@@ -58,6 +58,26 @@ def test_client_mock_basics():
     assert FragmentClient().configured is False
 
 
+def test_fragment_poll_confirms_message_hash_before_seqno(monkeypatch):
+    """Подтверждённая TON-транзакция закрывает заказ при устаревшем seqno."""
+    client = FragmentClient(cookies="c", mnemonic="words", mock=False)
+    calls = []
+
+    class _TonApi:
+        def transaction_by_message_hash(self, message_hash):
+            calls.append(message_hash)
+            return {"success": True}
+
+        def seqno(self, address):
+            raise AssertionError("seqno не должен вызываться при найденной транзакции")
+
+    client.tonapi = _TonApi()
+    monkeypatch.setattr(client, "_wallet_info", lambda: {"address": "wallet"})
+    result = client.poll({"seqno_at_send": 7, "message_hash": "sent-message-hash"})
+    assert result == {"status": "completed"}
+    assert calls == ["sent-message-hash"]
+
+
 @pytest.mark.asyncio
 async def test_stars_go_through_fragment(db):
     vid = await _stars_variant(db)
@@ -101,11 +121,13 @@ class _PendingFragment:
 
     def __init__(self):
         self._done = False
+        self.last_state = None
 
     def buy_stars(self, **kw):
         return {"ok": True, "order": "ext-hash", "status": "pending", "seqno_at_send": 1}
 
     def poll(self, state):
+        self.last_state = dict(state)
         return {"status": "completed" if self._done else "pending"}
 
 
@@ -121,6 +143,7 @@ async def test_settle_fragment_confirms_pending(db):
     async with db.session() as s:
         o = await s.get(Order, oid)
         assert (await order_service.settle_fragment(s, o, frag))["outcome"] == "progress"
+        assert frag.last_state["message_hash"] == "ext-hash"
     # оплата подтвердилась
     frag._done = True
     async with db.session() as s:
