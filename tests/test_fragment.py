@@ -73,7 +73,7 @@ def test_fragment_poll_confirms_message_hash_before_seqno(monkeypatch):
 
     client.tonapi = _TonApi()
     monkeypatch.setattr(client, "_wallet_info", lambda: {"address": "wallet"})
-    result = client.poll({"seqno_at_send": 7, "message_hash": "sent-message-hash"})
+    result = client.poll({"message_hash": "sent-message-hash"})
     assert result == {"status": "completed"}
     assert calls == ["sent-message-hash"]
 
@@ -142,6 +142,8 @@ async def test_settle_fragment_confirms_pending(db):
     # первая проверка — ещё pending
     async with db.session() as s:
         o = await s.get(Order, oid)
+        o.fields_json = "[]"  # повреждённое legacy-состояние: hash всё равно должен провериться
+        await s.flush()
         assert (await order_service.settle_fragment(s, o, frag))["outcome"] == "progress"
         assert frag.last_state["message_hash"] == "ext-hash"
     # оплата подтвердилась
