@@ -77,6 +77,30 @@ class TonApi:
         nano = Decimal(str(data.get("balance") or 0))
         return (nano / Decimal(10) ** 9).quantize(Decimal("0.000000001"))
 
+    def transaction_by_message_hash(self, message_hash: str) -> Optional[Dict[str, Any]]:
+        """Найти включённую в блок транзакцию по hash внешнего сообщения.
+
+        TonAPI индексирует нормализованный hash внешнего сообщения, который
+        возвращает tonutils при сборке BOC. 404 означает, что транзакция пока
+        не проиндексирована; остальные ошибки пробрасываем вызывающему.
+        """
+        if requests is None:
+            raise TonError("Пакет requests не установлен")
+        if not message_hash:
+            return None
+        r = requests.get(
+            self.base_url + f"/v2/blockchain/messages/{message_hash}/transaction",
+            headers=self._headers(), timeout=self.timeout,
+        )
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise TonError(
+                f"tonapi GET message transaction → HTTP {r.status_code}: {r.text[:200]}"
+            )
+        data = r.json()
+        return data if isinstance(data, dict) else None
+
     def send_boc(self, boc_b64: str) -> None:
         if requests is None:
             raise TonError("Пакет 'requests' не установлен")
