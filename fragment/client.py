@@ -232,7 +232,7 @@ class FragmentClient:
                 "req_id": req_id}
 
     def poll(self, state: Mapping[str, Any]) -> Dict[str, Any]:
-        """Проверить статус оплаты по seqno кошелька. {status: pending|completed}."""
+        """Проверить оплату по hash транзакции, с fallback на seqno кошелька."""
         if self.mock:
             return {"status": "completed"}
         # Состояние заказа должно быть словарём с seqno_at_send (записан при отправке).
@@ -243,6 +243,18 @@ class FragmentClient:
         seqno_at_send = state.get("seqno_at_send") if isinstance(state, dict) else None
         if seqno_at_send is None:
             raise FragmentError("некорректное состояние заказа Fragment (нет seqno_at_send)")
+        message_hash = state.get("message_hash") if isinstance(state, dict) else None
+        if message_hash:
+            try:
+                tx = self.tonapi.transaction_by_message_hash(str(message_hash))
+            except Exception:
+                # Индексатор может временно быть недоступен. Ниже останется
+                # прежняя проверка seqno как запасной путь.
+                tx = None
+            if isinstance(tx, dict):
+                # Найденная транзакция относится именно к этому платежу.
+                # Не трактуем неуспешную транзакцию как доставленные звёзды.
+                return {"status": "completed" if tx.get("success") is True else "pending"}
         try:
             wi = self._wallet_info()
             cur = self.tonapi.seqno(wi["address"])
