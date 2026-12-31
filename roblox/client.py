@@ -139,6 +139,7 @@ def build_gamepass_report(
     nickname: str,
     expected_price: Optional[int] = None,
     robux_amount: Optional[int] = None,
+    *, start_place_id: Optional[str] = None,
 ) -> Tuple[str, Optional[int], Optional[int]]:
     """(текст отчёта для админа, user_id | None, фактическая цена | None)."""
     nick = (nickname or "").lstrip("@").strip()
@@ -160,6 +161,10 @@ def build_gamepass_report(
         games = None
     if games is None:
         return header + "⚠️ Не удалось получить данные Roblox (проверьте вручную).", user_id, None
+    if start_place_id:
+        games = [g for g in games if str((g.get("rootPlace") or {}).get("id")) == start_place_id]
+        if not games:
+            return header + "⚠️ Place ID не найден среди доступных игр игрока. Проверьте вручную.", user_id, None
     if not games:
         return (
             header + "📭 У пользователя нет игр/Place.\n➡️ Пасс не создан или Place не существует.",

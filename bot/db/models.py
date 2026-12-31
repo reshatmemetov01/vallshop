@@ -434,6 +434,7 @@ class ActivationRequest(Base):
     web_account_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     username: Mapped[Optional[str]] = mapped_column(String(64))
     nickname: Mapped[Optional[str]] = mapped_column(String(128))
+    place_id: Mapped[Optional[str]] = mapped_column(String(20))
     expected_price: Mapped[Optional[int]] = mapped_column(Integer)
     actual_price: Mapped[Optional[int]] = mapped_column(Integer)
     # "review" | "approved" | "rejected"

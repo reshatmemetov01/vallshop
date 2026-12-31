@@ -411,9 +411,20 @@ ACT_REGIONAL = (
     "Game Pass.\nПодробнее: https://telegra.ph/Galochka-Enable-Regional-pricing-09-04\n\n"
     "Нажмите «Галочка убрана» после проверки."
 )
+ACT_ASK_PLACE = """📌 <b>Как скопировать Place ID в Roblox</b>
+
+1. Заходим в Roblox.
+2. Переходим во вкладку <b>Create</b>.
+3. Пролистываем страницу вниз до раздела <b>Experiences</b> и находим нужную игру (ваш Place).
+4. Нажимаем на три точки (⋮) в правом верхнем углу карточки игры.
+5. В открывшемся меню выбираем <b>Copy Start Place ID</b>.
+6. Готово! 🎉 Place ID скопирован в буфер обмена.
+
+👇 <b>Отправьте Place ID в этот чат.</b> Можно прислать число или ссылку на игру Roblox."""
 ACT_SUBMITTED = (
     "♻️ <b>Гейм Пасс на проверке!</b>\n\n"
     "💬 Никнейм: {nickname}\n"
+    "📍 Place ID: <code>{place_id}</code>\n"
     "📦 Товар: {product}\n"
     "🔑 Код: <code>{code}</code>\n\n"
     "⚠️ После обработки придёт уведомление о статусе."

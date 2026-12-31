@@ -1,7 +1,7 @@
 """Активация заранее оплаченных кодов (Robux через гейм-пасс).
 
 Флоу: кнопка «Активировать Код» → ввод кода → подтверждение создания пасса →
-ввод ника → подтверждение снятой Regional Pricing → заявка админу с
+ввод ника → ввод Place ID → заявка админу с
 авто-отчётом Roblox и кнопками ✅/❌. Оплаты в этой ветке нет.
 """
 
@@ -10,6 +10,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from html import escape
+
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -28,6 +32,7 @@ import roblox
 from ..config import BotConfig
 from ..db import Database
 from ..db.models import ActivationRequest, HEAD_MERCHANT_ID
+from ..services import settings
 from ..services import activation as act
 from ..services import menu as menu_service
 from ..ui import render
@@ -45,6 +50,28 @@ class ActivateFlow(StatesGroup):
     code = State()
     confirm_pass = State()
     nickname = State()
+    place_id = State()
+
+
+_PLACE_PHOTO = "activation_place_photo"
+_PLACE_RE = re.compile(
+    r"(?:(?:https?://)?(?:www\.)?roblox\.com/games/([1-9][0-9]{0,19})(?:[/?#]\S*)?|([1-9][0-9]{0,19}))",
+    re.IGNORECASE,
+)
+
+
+@router.message(Command("place_photo"))
+async def save_place_photo(message: Message, db: Database, config: BotConfig) -> None:
+    if not config.is_admin(message.from_user.id):
+        await message.answer("Нет доступа")
+        return
+    if not message.photo:
+        await message.answer("Отправьте фото с подписью /place_photo")
+        return
+    async with db.session() as session:
+        await settings.set(session, _PLACE_PHOTO, message.photo[-1].file_id)
+        await session.commit()
+    await message.answer("✅ Фото для инструкции Place ID сохранено.")
 
 
 def _b(text: str, data: str) -> InlineKeyboardButton:
@@ -142,7 +169,31 @@ async def msg_nick(
         await message.answer("Пришлите ник.", reply_markup=_cancel_kb())
         return
 
+    await state.update_data(nickname=nick)
+    await state.set_state(ActivateFlow.place_id)
+    async with db.session() as session:
+        photo = await settings.get(session, _PLACE_PHOTO)
+    if photo:
+        try:
+            await message.answer_photo(photo, caption=texts.ACT_ASK_PLACE, reply_markup=_cancel_kb())
+            return
+        except TelegramBadRequest:
+            log.warning("Фото Place ID недоступно, отправляем текст")
+    await message.answer(texts.ACT_ASK_PLACE, reply_markup=_cancel_kb())
+
+
+@router.message(ActivateFlow.place_id)
+async def msg_place_id(
+    message: Message, db: Database, config: BotConfig, state: FSMContext
+) -> None:
+    match = _PLACE_RE.fullmatch((message.text or "").strip())
+    if not match:
+        await message.answer("Пришлите Place ID цифрами или ссылку вида "
+                             "https://www.roblox.com/games/123456789", reply_markup=_cancel_kb())
+        return
+    place_id = match.group(1) or match.group(2)
     data = await state.get_data()
+    nick = data["nickname"]
     code = data.get("code")
     product = data.get("product")
     user_id = message.from_user.id
@@ -159,20 +210,20 @@ async def msg_nick(
         expected = roblox.expected_gamepass_price(robux)
         req = await act.create_request(
             s, code=code, product=product, user_id=user_id, username=username,
-            nickname=nick, expected_price=expected, actual_price=None,
+            nickname=nick, place_id=place_id, expected_price=expected, actual_price=None,
         )
         await s.commit()
         rid = req.id
 
     await state.clear()
     await message.answer(
-        texts.ACT_SUBMITTED.format(nickname=nick, product=product, code=code)
+        texts.ACT_SUBMITTED.format(nickname=escape(nick), product=escape(product), code=code, place_id=place_id)
     )
 
     # Авто-отчёт Roblox (может занять несколько секунд) → затем уведомление админам.
     try:
         report, _uid, actual = await asyncio.to_thread(
-            roblox.build_gamepass_report, nick, expected, robux
+            roblox.build_gamepass_report, nick, expected, robux, start_place_id=place_id
         )
     except Exception:  # noqa: BLE001
         report, actual = "⚠️ Не удалось получить данные Roblox (проверьте вручную).", None
@@ -186,13 +237,14 @@ async def msg_nick(
 
     admin_text = (
         "📢 <b>Новая заявка на активацию!</b>\n\n"
-        f"👤 {message.from_user.full_name}\n"
+        f"👤 {escape(message.from_user.full_name)}\n"
         f"💬 {username}\n"
         f"🆔 ID: {user_id}\n\n"
         f"🔑 Код: <code>{code}</code>\n"
-        f"📦 Товар: {product}\n"
-        f"🎮 Ник: {nick}\n\n"
-        f"{report}"
+        f"📦 Товар: {escape(product)}\n"
+        f"🎮 Ник: {escape(nick)}\n"
+        f'📍 Place ID: <a href="https://www.roblox.com/games/{place_id}">{place_id}</a>\n\n'
+        f"{escape(report)}"
     )
     if len(admin_text) > 4000:
         admin_text = admin_text[:3950] + "\n\n… (обрезано)"

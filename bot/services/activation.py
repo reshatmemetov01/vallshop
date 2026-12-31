@@ -46,10 +46,11 @@ async def create_request(
     expected_price: Optional[int],
     actual_price: Optional[int],
     web_account_id: Optional[int] = None,
+    place_id: Optional[str] = None,
 ) -> ActivationRequest:
     req = ActivationRequest(
         code=code, product=product, user_id=user_id, username=username,
-        nickname=nickname, expected_price=expected_price, actual_price=actual_price,
+        nickname=nickname, place_id=place_id, expected_price=expected_price, actual_price=actual_price,
         status="review", web_account_id=web_account_id,
     )
     session.add(req)

@@ -83,6 +83,7 @@ class Database:
             ("referral_earnings", "merchant_id", "INTEGER NOT NULL DEFAULT 0"),
             ("activation_requests", "merchant_id", "INTEGER NOT NULL DEFAULT 0"),
             ("activation_requests", "web_account_id", "INTEGER"),
+            ("activation_requests", "place_id", "VARCHAR(20)"),
             ("activation_requests", "reason", "TEXT"),
             # Канал заказа/пополнения: bot|site (раздельная статистика).
             ("orders", "source", "VARCHAR(8) NOT NULL DEFAULT 'bot'"),

@@ -58,6 +58,8 @@ def ensure_activation_reason(conn: Connection) -> None:
     if "activation_requests" not in set(inspector.get_table_names()):
         return  # create_all создаст таблицу уже с колонкой
     cols = {c["name"] for c in inspector.get_columns("activation_requests")}
+    if "place_id" not in cols:
+        conn.exec_driver_sql("ALTER TABLE activation_requests ADD COLUMN place_id VARCHAR(20)")
     if "reason" not in cols:
         conn.exec_driver_sql("ALTER TABLE activation_requests ADD COLUMN reason TEXT")
 
