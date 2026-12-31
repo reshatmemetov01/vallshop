@@ -302,6 +302,7 @@ async def cb_product(
     panels: dict = None, nsgifts=None,
 ) -> None:
     product_id = int(call.data.split(":", 1)[1])
+    await state.clear()
     is_franchise = merchant_id != HEAD_MERCHANT_ID
     async with db.session() as session:
         product = await catalog_service.get_product(session, product_id)
@@ -362,6 +363,8 @@ async def cb_product(
             await call.answer()
             return
 
+        from ..services import gamepass
+        custom = not is_franchise and product.is_active and await gamepass.limits(session, product_id)
         variants = await catalog_service.list_variants(session, product_id)
         owner_prices = {v.id: _owner_price(v, config) for v in variants}
         client_prices = await mprice_service.client_prices(session, merchant_id, owner_prices)
@@ -379,7 +382,7 @@ async def cb_product(
             session, merchant_id, mcatalog_service.VARIANT, [v.id for v in variants]
         )
 
-    if not variants:
+    if not variants and not custom:
         await call.answer("Нет доступных номиналов", show_alert=True)
         return
 
@@ -401,6 +404,7 @@ async def cb_product(
         reply_markup=kb.variants_kb(
             variants, prices, stock, config.currency,
             product_icon=p_emoji_id, back=back, overrides=v_ov,
+            gamepass_pid=product_id if custom else None,
         ),
         photo=banner_photo,
     )

@@ -20,10 +20,12 @@ from typing import Optional
 
 from aiogram import Bot
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..db import Database
 from ..db.models import Order, OrderStatus, TopUp, TopUpStatus
 from .. import texts
+from . import gamepass
 from . import balance as balance_service
 from . import catalog as catalog_service
 from . import notify as notify_service
@@ -81,6 +83,24 @@ async def _settle(session, topup: TopUp, suppliers: dict, config) -> Optional[Bu
         return None
 
     variant = await catalog_service.get_variant(session, int(intent["vid"]))
+    if variant and variant.source == gamepass.SOURCE:
+        tid = topup.id
+        ref = (intent.get("fields") or {}).get("gp_ref")
+        try:
+            if topup.merchant_id or not ref or Decimal(intent["unit_price"]) != gamepass.PRICE:
+                raise ValueError("Invalid Game Pass intent")
+            order = await gamepass.purchase(session, topup.user_id, variant, int(intent["qty"]), ref)
+            topup.buy_order_id = order.id
+            await session.commit()
+            return BuyOutcome("gamepass", order_id=order.id)
+        except (ValueError, InsufficientBalance, IntegrityError):
+            await session.rollback()
+            fresh = await session.get(TopUp, tid)
+            if fresh.buy_order_id is not None:
+                return None
+            fresh.buy_order_id = FALLBACK
+            await session.commit()
+            return BuyOutcome("fallback")
     if variant is None or not variant.is_active:
         topup.buy_order_id = FALLBACK
         await session.commit()
@@ -168,6 +188,15 @@ async def on_topup_paid_buy(
         outcome = await _settle(session, topup, suppliers, config)
 
     cbot = _pick_bot(bots, mid, bot)
+
+    if outcome and outcome.kind == "gamepass":
+        async with db.session() as session:
+            order = await session.get(Order, outcome.order_id)
+        try:
+            await gamepass.instructions(cbot, user_id, order)
+        except Exception:
+            log.exception("Game Pass: не удалось отправить инструкцию заказа %s", outcome.order_id)
+        return
 
     # Данные для сообщений (цены/описания) — отдельной сессией.
     if outcome and outcome.kind in ("completed", "fulfilling", "failed"):

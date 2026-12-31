@@ -31,8 +31,8 @@ import roblox
 
 from ..config import BotConfig
 from ..db import Database
-from ..db.models import ActivationRequest, HEAD_MERCHANT_ID
-from ..services import settings
+from ..db.models import ActivationRequest, HEAD_MERCHANT_ID, Order
+from ..services import settings, gamepass
 from ..services import activation as act
 from ..services import menu as menu_service
 from ..ui import render
@@ -165,7 +165,7 @@ async def msg_nick(
     message: Message, db: Database, config: BotConfig, state: FSMContext
 ) -> None:
     nick = (message.text or "").strip()
-    if not nick:
+    if not nick or len(nick) > 128:
         await message.answer("Пришлите ник.", reply_markup=_cancel_kb())
         return
 
@@ -200,25 +200,46 @@ async def msg_place_id(
     username = f"@{message.from_user.username}" if message.from_user.username else "—"
 
     async with db.session() as s:
-        c = await act.find_code(s, code)
-        if not c or c.status == "used":
-            await state.clear()
-            await message.answer(texts.ACT_USED)
-            return
-        await act.mark_used(s, code, user_id)
-        robux = roblox.parse_robux_amount(product)
+        oid = data.get("gp_order")
+        if oid:
+            order = await s.get(Order, oid)
+            if not gamepass.ready(order) or order.user_id != user_id:
+                await state.clear()
+                await message.answer("Заказ недоступен для активации.")
+                return
+            robux = order.quantity
+            product = f"{robux} Robux · Game Pass"
+            code = ""  # связь с заказом через номер заявки, без складского кода
+        else:
+            c = await act.find_code(s, code)
+            if not c or c.status == "used":
+                await state.clear()
+                await message.answer(texts.ACT_USED)
+                return
+            await act.mark_used(s, code, user_id)
+            robux = roblox.parse_robux_amount(product)
         expected = roblox.expected_gamepass_price(robux)
         req = await act.create_request(
             s, code=code, product=product, user_id=user_id, username=username,
             nickname=nick, place_id=place_id, expected_price=expected, actual_price=None,
         )
-        await s.commit()
+        if oid and not await gamepass.submit(s, oid, user_id, req.id):
+            await s.rollback()
+            await state.clear()
+            await message.answer("Эта заявка уже обработана или на проверке.")
+            return
         rid = req.id
+        await s.commit()
 
     await state.clear()
-    await message.answer(
-        texts.ACT_SUBMITTED.format(nickname=escape(nick), product=escape(product), code=code, place_id=place_id)
-    )
+    if oid:
+        reference = f"🧾 Заказ №{oid} · {texts.rub(order.price_usd * robux)}"
+        await message.answer(f"♻️ Заказ №{oid} на проверке · {product}\n"
+                             f"Ник: {escape(nick)} · Place ID: {place_id}")
+    else:
+        reference = f"🔑 Код: <code>{code}</code>"
+        await message.answer(texts.ACT_SUBMITTED.format(
+            nickname=escape(nick), product=escape(product), code=code, place_id=place_id))
 
     # Авто-отчёт Roblox (может занять несколько секунд) → затем уведомление админам.
     try:
@@ -240,7 +261,7 @@ async def msg_place_id(
         f"👤 {escape(message.from_user.full_name)}\n"
         f"💬 {username}\n"
         f"🆔 ID: {user_id}\n\n"
-        f"🔑 Код: <code>{code}</code>\n"
+        f"{reference}\n"
         f"📦 Товар: {escape(product)}\n"
         f"🎮 Ник: {escape(nick)}\n"
         f'📍 Place ID: <a href="https://www.roblox.com/games/{place_id}">{place_id}</a>\n\n'
@@ -249,14 +270,23 @@ async def msg_place_id(
     if len(admin_text) > 4000:
         admin_text = admin_text[:3950] + "\n\n… (обрезано)"
 
+    delivered = False
     for admin_id in config.admin_ids:
         try:
             await message.bot.send_message(
                 admin_id, admin_text, reply_markup=_admin_decision_kb(rid),
                 link_preview_options=_NOPREV,
             )
+            delivered = True
         except Exception:  # noqa: BLE001
             log.warning("Не удалось отправить заявку админу %s", admin_id)
+    if oid and not delivered:
+        async with db.session() as s:
+            if await gamepass.decide(s, req, False):
+                await act.decide_request(s, rid, "rejected")
+                await s.commit()
+                await message.answer("Не удалось передать заявку. Оплата сохранена. "
+                                     "Попробуйте позже через «Мои заказы».")
 
 
 # ── Решение админа ───────────────────────────────────────────────────────────
@@ -292,10 +322,17 @@ async def cb_admin_ok(call: CallbackQuery, db: Database, config: BotConfig) -> N
             await call.answer("Заявка не найдена", show_alert=True)
             return
         uid = req.user_id
+        custom = not req.code
+        if custom and not await gamepass.decide(s, req, True):
+            await call.answer("Заказ уже обработан", show_alert=True)
+            return
         await act.decide_request(s, rid, "approved")
         await s.commit()
     try:
-        await call.bot.send_message(uid, texts.GAMEPASS_OK_TEXT, link_preview_options=_NOPREV)
+        success = texts.GAMEPASS_OK_TEXT
+        if custom:
+            success = success.replace("активации кода", "выполнения заказа")
+        await call.bot.send_message(uid, success, link_preview_options=_NOPREV)
     except Exception as e:  # noqa: BLE001
         await call.answer(f"Не отправлено пользователю: {e}", show_alert=True)
         return
@@ -327,17 +364,28 @@ async def cb_admin_reason(call: CallbackQuery, db: Database, config: BotConfig) 
             expected=expected if expected is not None else "нужную",
             actual=actual if actual is not None else "—",
         )
-        await act.set_free(s, code)  # вернуть код в свободные для повторной попытки
+        retry = None
+        if code:
+            await act.set_free(s, code)
+        else:
+            oid = await gamepass.decide(s, req, False)
+            if not oid:
+                await call.answer("Заказ уже обработан", show_alert=True)
+                return
+            user_text = user_text.replace("активируйте код повторно", "отправьте заявку повторно")
+            retry = InlineKeyboardMarkup(inline_keyboard=[
+                [_b(f"Исправить заказ №{oid}", f"gpresume:{oid}")]])
         await act.decide_request(s, rid, "rejected")
         req.reason = user_text       # сохранить причину — показывается клиенту (в т.ч. на сайте)
         await s.commit()
     try:
-        await call.bot.send_message(uid, user_text, link_preview_options=_NOPREV)
+        await call.bot.send_message(uid, user_text, reply_markup=retry, link_preview_options=_NOPREV)
     except Exception as e:  # noqa: BLE001
         await call.answer(f"Не отправлено пользователю: {e}", show_alert=True)
         return
     await call.message.edit_text(
-        (call.message.text or "") + f"\n\n❌ ОТКЛОНЕНО ({short}). Код возвращён в свободные.",
+        (call.message.text or "") + f"\n\n❌ ОТКЛОНЕНО ({short}). " +
+        ("Код возвращён в свободные." if code else "Доступна повторная заявка."),
         link_preview_options=_NOPREV,
     )
     await call.answer("❌ Отклонено")

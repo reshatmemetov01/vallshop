@@ -230,6 +230,7 @@ def variants_kb(
     back: str = "catalog",
     overrides: Optional[Mapping[int, dict]] = None,
     columns: int = 2,
+    gamepass_pid: Optional[int] = None,
 ) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     overrides = overrides or {}
@@ -287,6 +288,8 @@ def variants_kb(
             if len(buf) >= cols:
                 _flush()
     _flush()
+    if gamepass_pid:
+        kb.row(_b("✏️ Своё количество", callback_data=f"gpqty:{gamepass_pid}"))
     kb.row(_b("Назад", callback_data=back, icon=EMOJI["back"]))
     return kb.as_markup()
 

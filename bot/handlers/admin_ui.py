@@ -31,7 +31,7 @@ from ..db.models import Order, Product, StockItem, StockStatus, User, Variant
 from ..services import catalog as catalog_service
 from ..services import smartprice as smartprice_service
 from ..services import smm as smm_service
-from ..services import smm_panels
+from ..services import smm_panels, gamepass
 from ..services import stock as stock_service
 from ..services.pricing import (
     _fmt_rub, margin, price_label, price_rub_value, round_price_rub, sale_price, usd_to_rub,
@@ -62,6 +62,7 @@ router.message.filter(IsAdminMsg())
 
 
 class AdminUI(StatesGroup):
+    gp_limits = State()
     add_product = State()
     add_variant = State()
     set_price = State()
@@ -784,6 +785,7 @@ async def _product_card(session, config: BotConfig, product_id: int):
         return None, None
     children = await catalog_service.list_children(session, product_id, only_active=False)
     variants = await catalog_service.list_variants(session, product_id, only_active=False)
+    variants = [v for v in variants if v.source != gamepass.SOURCE]
     counts = await stock_service.counts_by_variant(session, [v.id for v in variants])
     flag = "🟢 активен" if product.is_active else "🔴 выключен"
     desc = product.description or "— (нет описания)"
@@ -799,6 +801,10 @@ async def _product_card(session, config: BotConfig, product_id: int):
         f"Подкатегорий: {len(children)} · Номиналов: {len(variants)}"
     )
     kb = InlineKeyboardBuilder()
+    if not children and product.game not in ("TG_STARS", "STEAM_TOPUP"):
+        bounds = await gamepass.limits(session, product_id)
+        label = f"{bounds[0]}–{bounds[1]}" if bounds else "выкл"
+        kb.row(_btn(f"🎮 Robux · Своё количество · {label}", f"agp:{product_id}"))
     # Подкатегории (навигация вглубь).
     for c in children:
         cflag = "🟢" if c.is_active else "🔴"
@@ -3262,3 +3268,55 @@ channel_flow.register(router, prefix="ch", home_cb="a_home", states=HeadChannel,
                       post_prefix="hpost")
 channel_post.register(router, prefix="hpost", home_cb="ch:home",
                       sections=_bf.HEAD_SECTIONS, states=HeadChannelPost)
+
+
+@router.callback_query(F.data.startswith("agp:"))
+async def gp_settings(call: CallbackQuery, db: Database, state: FSMContext):
+    pid = int(call.data.split(":")[1])
+    async with db.session() as session:
+        bounds = await gamepass.limits(session, pid)
+    lo, hi = bounds or gamepass.DEFAULT_LIMITS
+    await state.set_state(AdminUI.gp_limits)
+    await state.update_data(gp_pid=pid)
+    kb = InlineKeyboardBuilder()
+    if not bounds:
+        kb.row(_btn(f"Включить {lo}–{hi}", "agp_default"))
+    else:
+        kb.row(_btn("Выключить", "agp_off"))
+    kb.row(_btn("⬅️ Назад", f"a_prod:{pid}"))
+    await call.message.edit_text(
+        f"🎮 Game Pass · 0,75 ₽ за Robux · {'включено' if bounds else 'выключено'}\n"
+        "В головном боте появится кнопка «Своё количество» без кодов. "
+        "Готовые номиналы останутся прежними.\n\n"
+        f"Чтобы включить или изменить лимиты, отправьте минимум и максимум через пробел. "
+        f"Например, <code>{lo} {hi}</code>.", reply_markup=kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(AdminUI.gp_limits, F.data.in_({"agp_default", "agp_off"}))
+@router.message(AdminUI.gp_limits)
+async def save_gp_settings(event: Message | CallbackQuery, db: Database, state: FSMContext):
+    pid = (await state.get_data())["gp_pid"]
+    if isinstance(event, CallbackQuery):
+        bounds = gamepass.DEFAULT_LIMITS if event.data == "agp_default" else None
+        await event.answer()
+        message = event.message
+    else:
+        message = event
+        parts = (message.text or "").split()
+        if len(parts) != 2 or not all(p.isascii() and p.isdigit() and len(p) <= 10 for p in parts):
+            await message.answer("Введите два целых числа, например 30 5000.")
+            return
+        bounds = tuple(map(int, parts))
+    try:
+        async with db.session() as session:
+            await gamepass.configure(session, pid, bounds)
+            await session.commit()
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    kb = InlineKeyboardBuilder()
+    kb.row(_btn("⬅️ К товару", f"a_prod:{pid}"))
+    label = f"{bounds[0]}–{bounds[1]} Robux" if bounds else "выключено"
+    await message.answer(f"✅ Своё количество · {label}", reply_markup=kb.as_markup())

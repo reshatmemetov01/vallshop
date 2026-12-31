@@ -8,6 +8,7 @@ from ..db.models import HEAD_MERCHANT_ID
 
 from . import (
     activation,
+    gamepass,
     admin,
     admin_appearance,
     admin_codes,
@@ -56,6 +57,7 @@ def build_root_router() -> Router:
         admin.router, admin_ui.router, admin_codes.router, admin_orders.router,
         admin_appearance.router, admin_referral.router,
         admin_merchants.router, admin_stats.router, franchise.router,
+        gamepass.router,
         activation.router,  # «Активировать Код» — только у головного
     ):
         head_group.include_router(_r)

@@ -23,6 +23,7 @@ from ..db import Database
 from ..db.models import HEAD_MERCHANT_ID, Order, OrderStatus, TopUp, TopUpStatus, Variant
 from ..payments import PaymentProvider
 from ..services import balance as balance_service
+from ..services import gamepass
 from ..services import buynow as buynow_service
 from ..services import notify as notify_service
 from ..services import orders as order_service
@@ -503,6 +504,14 @@ async def cb_my_orders(
             .limit(20)
         )
         items = rows.all()
+        # Не терять оплаченные активации за пределами последних 20 покупок.
+        if merchant_id == HEAD_MERCHANT_ID and len(items) == 20:
+            pending = await session.scalars(select(Order).where(
+                Order.user_id == call.from_user.id, Order.merchant_id == merchant_id,
+                Order.supplier == gamepass.SOURCE, Order.status == OrderStatus.PAID,
+                Order.id < items[-1][0].id,
+            ).order_by(Order.id.desc()).limit(50))
+            items.extend((o, "Game Pass") for o in pending)
 
     b = InlineKeyboardBuilder()
     if not items:
@@ -545,6 +554,8 @@ def _order_status_emoji(order) -> str:
 def _order_button_label(order, vtitle: str) -> str:
     """Короткая подпись кнопки заказа в списке (без нумерации)."""
     total = Decimal(order.price_usd or 0) * (order.quantity or 1)
+    if order.supplier == gamepass.SOURCE:
+        return f"{gamepass.status(order)} · {order.quantity} Robux · {texts.rub(total)}"
     name = vtitle if len(vtitle) <= 26 else vtitle[:25] + "…"
     extra = ""
     if smm_panels.is_smm(order.supplier) and order.status == OrderStatus.FULFILLING:
@@ -557,6 +568,9 @@ def _order_button_label(order, vtitle: str) -> str:
 def _order_detail_caption(order, vtitle: str) -> str:
     """Подробности заказа для экрана деталей."""
     total = Decimal(order.price_usd or 0) * (order.quantity or 1)
+    if order.supplier == gamepass.SOURCE:
+        return (f"🎮 Game Pass №{order.id} · {order.quantity} Robux\n"
+                f"{texts.rub(total)} · {gamepass.status(order)}")
     name = _esc(vtitle)
     lines = [f"🧾 <b>{name}</b>", f"Заказ: <code>#{order.id}</code>"]
     if smm_panels.is_smm(order.supplier):
@@ -605,6 +619,8 @@ async def _show_order_detail(call, db, order_id, merchant_id) -> bool:
         caption = _order_detail_caption(order, vtitle)
         is_smm_active = smm_panels.is_smm(order.supplier) and order.status == OrderStatus.FULFILLING
     b = InlineKeyboardBuilder()
+    if gamepass.ready(order):
+        b.row(InlineKeyboardButton(text="▶️ Продолжить активацию", callback_data=f"gpresume:{order_id}"))
     if is_smm_active:
         b.row(InlineKeyboardButton(text="🔄 Обновить статус", callback_data=f"ordref:{order_id}"))
     b.row(InlineKeyboardButton(text="⬅️ К заказам", callback_data="myorders"))
