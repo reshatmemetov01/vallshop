@@ -15,7 +15,7 @@ mock-режим (FRAGMENT_MOCK=1) — без сети, для тестов и р
 Флоу сверен с живыми запросами Fragment (ноябрь 2025):
     searchStarsRecipient(query, quantity)
     initBuyStarsRequest(recipient, quantity, payment_method=ton)  -> req_id
-    getBuyStarsLink(id=req_id, show_sender=1, transaction=1)       -> messages
+    getBuyStarsLink(id=req_id, show_sender=0|1, transaction=1)       -> messages
     подпись TON (W5) + отправка -> confirm_method(confirm_params)
 Если Fragment поменяет формат — свериться можно скриптом scripts/fragment_probe.
 """
@@ -179,7 +179,7 @@ class FragmentClient:
         return payload
 
     # ── Покупка звёзд ────────────────────────────────────────────────────────
-    def buy_stars(self, *, username: str, quantity: int,
+    def buy_stars(self, *, username: str, quantity: int, anonymous: bool = False,
                   idempotency_key: Optional[str] = None) -> Dict[str, Any]:
         """Купить ``quantity`` звёзд на @``username``. Оплата уходит в TON.
 
@@ -211,7 +211,7 @@ class FragmentClient:
         #    Браузер шлёт ровно id/show_sender/transaction — без account/device.
         wi = self._wallet_info()
         link = self._api("getBuyStarsLink", {
-            "id": req_id, "show_sender": 1, "transaction": 1,
+            "id": req_id, "show_sender": int(not anonymous), "transaction": 1,
         })
         messages = _find_messages(link)
         if not messages:

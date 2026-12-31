@@ -438,12 +438,15 @@ async def _fulfill_fragment(
     if not amount:
         raise SupplierError("Не удалось определить количество звёзд")
 
+    anonymous = await settings_service.get_bool(
+        session, settings_service.STARS_FRAGMENT_ANONYMOUS, default=True
+    )
     order.supplier = "fragment"
     order.status = OrderStatus.FULFILLING
     await session.flush()
 
     def _call():
-        return fragment.buy_stars(username=uname, quantity=amount,
+        return fragment.buy_stars(username=uname, quantity=amount, anonymous=anonymous,
                                   idempotency_key=order.client_ref)
 
     try:

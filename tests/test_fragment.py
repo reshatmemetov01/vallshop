@@ -153,3 +153,35 @@ async def test_settle_fragment_confirms_pending(db):
         res = await order_service.settle_fragment(s, o, frag)
         await s.commit()
         assert res["outcome"] == "completed" and o.status == OrderStatus.COMPLETED
+
+
+@pytest.mark.parametrize("anonymous, expected", [(True, 0), (False, 1)])
+def test_fragment_sender_visibility(monkeypatch, anonymous, expected):
+    from unittest.mock import Mock
+
+    client = FragmentClient(cookies="c", mnemonic="words", mock=False)
+    api = Mock(side_effect=[{"recipient": "user"}, {"req_id": "req"}, {}])
+    monkeypatch.setattr(client, "_api", api)
+    monkeypatch.setattr(client, "_wallet_info", lambda: {})
+    with pytest.raises(FragmentError, match="не вернул платёжную транзакцию"):
+        client.buy_stars(username="user", quantity=100, anonymous=anonymous)
+    api.assert_called_with("getBuyStarsLink", {
+        "id": "req", "show_sender": expected, "transaction": 1,
+    })
+
+
+@pytest.mark.asyncio
+async def test_fragment_toggle_affects_next_purchase(db):
+    from unittest.mock import AsyncMock, Mock
+    from bot.handlers.admin_ui import cb_stars_home
+
+    vid = await _stars_variant(db)
+    client = FragmentClient(mock=True)
+    client.buy_stars = Mock(wraps=client.buy_stars)
+    call = AsyncMock()
+    for action, expected in [("stars_home", True), ("stars_fragment_toggle", False),
+                             ("stars_home", False), ("stars_fragment_toggle", True)]:
+        call.data = action
+        await cb_stars_home(call, db, AsyncMock())
+        await _buy(db, vid, fzr=FazerCardClient(mock=True), fragment=client)
+        assert client.buy_stars.call_args.kwargs["anonymous"] is expected

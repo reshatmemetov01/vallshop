@@ -30,6 +30,7 @@ STEAM_MIN_RUB = "steam_min_rub"         # мин. сумма заказа кли
 STEAM_MAX_RUB = "steam_max_rub"         # макс. сумма заказа клиенту, ₽
 
 # Telegram Звёзды (FazerCards) — свободный выбор количества, умная цена
+STARS_FRAGMENT_ANONYMOUS = "stars_fragment_anonymous"
 STARS_MARKUP = "stars_markup_percent"   # наценка %, напр. "10"
 STARS_MIN_QTY = "stars_min_qty"         # мин. кол-во звёзд (переопределение API)
 STARS_MAX_QTY = "stars_max_qty"         # макс. кол-во звёзд (переопределение API)

@@ -567,13 +567,19 @@ async def msg_steam_max(message: Message, db: Database, state: FSMContext) -> No
 
 
 # ── Telegram Звёзды (наценка, лимиты количества) ───────────────────────────────
-@router.callback_query(F.data == "stars_home")
+@router.callback_query(F.data.in_({"stars_home", "stars_fragment_toggle"}))
 async def cb_stars_home(call: CallbackQuery, db: Database, state: FSMContext,
                         fragment=None) -> None:
     await state.clear()
     from ..services import stars as stars_service
     from ..services import settings as settings_service
     async with db.session() as session:
+        key = settings_service.STARS_FRAGMENT_ANONYMOUS
+        anonymous = await settings_service.get_bool(session, key, default=True)
+        if call.data == "stars_fragment_toggle":
+            anonymous = not anonymous
+            await settings_service.set(session, key, "1" if anonymous else "0")
+            await session.commit()
         markup = await stars_service.get_markup(session)
         lo_raw = await settings_service.get(session, settings_service.STARS_MIN_QTY)
         hi_raw = await settings_service.get(session, settings_service.STARS_MAX_QTY)
@@ -594,6 +600,8 @@ async def cb_stars_home(call: CallbackQuery, db: Database, state: FSMContext,
         src_line = "Источник: <b>FazerCards</b> (Fragment не настроен)"
 
     kb = InlineKeyboardBuilder()
+    status = "🟢 ВКЛ" if anonymous else "🔴 ВЫКЛ"
+    kb.row(_btn(f"Анонимно через Fragment: {status}", "stars_fragment_toggle"))
     kb.row(_btn(f"💰 Цена за звезду: {pps_lbl}", "stars_pps"))
     kb.row(_btn(f"📈 Наценка: {_fmt_rub(markup)}%", "stars_markup"))
     kb.row(
