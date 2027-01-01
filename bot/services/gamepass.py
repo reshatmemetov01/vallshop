@@ -1,4 +1,5 @@
 """Оплаченные заказы Game Pass в головном боте. К складским кодам не обращаемся."""
+import re
 from decimal import Decimal
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -14,6 +15,68 @@ SOURCE = "robux_custom"
 PRICE = Decimal("0.75")
 DEFAULT_LIMITS = (30, 5000)
 RETRY = "retry"
+
+
+RATE_KEY = "robux_unit_price"
+
+
+async def rate(session):
+    return Decimal(await settings.get(session, RATE_KEY) or PRICE)
+
+
+def parse_rate(raw):
+    raw = raw.strip().replace(",", ".")
+    if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", raw) or Decimal(raw) <= 0:
+        raise ValueError("Введите положительную цену с точностью до копейки, например 0,75.")
+    return Decimal(raw)
+
+
+def pack_amount(title):
+    # Не угадываем сумму для «100 + 50», цен и других неоднозначных названий.
+    numbers = re.findall(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+|[0-9]+", title)
+    if len(numbers) == 1 and len(numbers[0]) <= 14:
+        return int("".join(numbers[0].split())) or None
+    return None
+
+
+async def linked_products(session):
+    return list(await session.scalars(select(Product).join(Variant).where(
+        Variant.source == SOURCE).distinct().order_by(Product.title)))
+
+
+async def reprice(session, price, pid=None):
+    if price <= 0 or price != price.quantize(Decimal("0.01")):
+        raise ValueError("Некорректная цена Robux.")
+    linked = select(Variant.product_id).where(Variant.source == SOURCE)
+    query = select(Variant).where(Variant.product_id.in_(linked),
+                                  Variant.source.in_(("stock", "liogames")))
+    if pid is not None:
+        query = query.where(Variant.product_id == pid)
+    count, skipped = 0, []
+    for pack in await session.scalars(query):
+        amount = pack_amount(pack.title)
+        if not amount:
+            skipped.append(pack.title)
+            continue
+        if price * amount >= 10**10:
+            raise ValueError("Итоговая цена номинала слишком велика.")
+        pack.price_rub = price * amount
+        pack.price_mode = "robux"
+        count += 1
+    return count, skipped
+
+
+async def set_rate(session, price):
+    result = await reprice(session, price)
+    await settings.set(session, RATE_KEY, str(price))
+    return result
+
+
+async def sync_product(session, pid):
+    saved = await settings.get(session, RATE_KEY)
+    if saved:
+        await session.flush()
+        await reprice(session, Decimal(saved), pid)
 
 
 async def limits(session, pid):
@@ -41,6 +104,8 @@ async def configure(session, pid, bounds):
             session.add(Variant(product_id=pid, title="Robux · Game Pass", source=SOURCE,
                                 liog_product_id=0, liog_variation_id=min(0, minimum or 0) - 1, is_active=False))
     await settings.set(session, f"gamepass_{pid}", value)
+    if bounds:
+        await sync_product(session, pid)
 
 
 async def variant_for(session, pid):
@@ -48,18 +113,24 @@ async def variant_for(session, pid):
         Variant.product_id == pid, Variant.source == SOURCE, Product.is_active.is_(True)))
 
 
-async def purchase(session, uid, variant, qty, ref):
+async def purchase(session, uid, variant, qty, ref, *, quoted=None, paid_intent=False):
     bounds = await limits(session, variant.product_id)
     if (variant.source != SOURCE or not bounds or not bounds[0] <= qty <= bounds[1]
             or not await variant_for(session, variant.product_id)):
         raise ValueError("Условия покупки изменились. Откройте товар заново.")
+    price = await rate(session)
+    if paid_intent:
+        # Сумма уже выставленного счёта зафиксирована в TopUp.buy_json.
+        price = parse_rate(str(quoted))
+    elif quoted is not None and price != quoted:
+        raise ValueError("Цена Robux изменилась. Выберите количество заново.")
     order = Order(user_id=uid, merchant_id=HEAD_MERCHANT_ID, client_ref=ref,
-                  variant_id=variant.id, price_usd=PRICE, quantity=qty,
+                  variant_id=variant.id, price_usd=price, quantity=qty,
                   supplier=SOURCE, status=OrderStatus.PAID)
     # Уникальный client_ref блокирует повторную оплату одного подтверждения.
     session.add(order)
     await session.flush()
-    if not await balance.try_debit(session, uid, PRICE * qty):
+    if not await balance.try_debit(session, uid, price * qty):
         raise InsufficientBalance()
     return order
 

@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db.models import HEAD_MERCHANT_ID, Merchant, MerchantVariantPrice
+from ..db.models import HEAD_MERCHANT_ID, Merchant, MerchantVariantPrice, Variant
 from .pricing import round_price_rub
 
 
@@ -54,7 +54,7 @@ async def client_price(
 ) -> Decimal:
     """Цена для клиента данного мерчанта (для головного — цена владельца)."""
     if merchant_id == HEAD_MERCHANT_ID:
-        return round_price_rub(Decimal(owner_price))
+        return (await client_prices(session, merchant_id, {variant_id: owner_price}))[variant_id]
     ov = await get_override(session, merchant_id, variant_id)
     dm = await default_markup(session, merchant_id)
     if ov is None:
@@ -110,7 +110,15 @@ async def client_prices(
 ) -> Dict[int, Decimal]:
     """Пакетно: {variant_id: owner_price} -> {variant_id: client_price}."""
     if merchant_id == HEAD_MERCHANT_ID:
-        return {vid: round_price_rub(Decimal(p)) for vid, p in owner_prices.items()}
+        rounded = {vid: round_price_rub(Decimal(p)) for vid, p in owner_prices.items()}
+        # Только для Robux сохраняем точную сумму поштучного расчёта.
+        changed = [vid for vid, value in rounded.items() if value != owner_prices[vid]]
+        if changed:
+            exact = await session.scalars(select(Variant.id).where(
+                Variant.id.in_(changed), Variant.price_mode == "robux"))
+            for vid in exact:
+                rounded[vid] = Decimal(owner_prices[vid])
+        return rounded
     dm = await default_markup(session, merchant_id)
     vids = list(owner_prices.keys())
     overrides = {}

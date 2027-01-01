@@ -582,7 +582,8 @@ async def _render_quantity(
             stock=stock_label,
             balance=texts.rub(balance),
         ),
-        reply_markup=kb.quantity_kb(variant_id, qty, total, config.currency, max_qty),
+        reply_markup=kb.quantity_kb(variant_id, qty, total, config.currency, max_qty,
+                                     lock_price=variant.price_mode == "robux"),
     )
     await call.answer()
 
@@ -1637,7 +1638,7 @@ async def cb_confirm(
     call: CallbackQuery, db: Database, config: BotConfig, fzr: FazerCardClient,
     state: FSMContext, vpn=None, merchant_id: int = HEAD_MERCHANT_ID, nsgifts=None,
 ) -> None:
-    _, vid, n = call.data.split(":", 2)
+    _, vid, n, *quote = call.data.split(":")
     variant_id, qty = int(vid), int(n)
 
     async with db.session() as session:
@@ -1652,6 +1653,9 @@ async def cb_confirm(
         unit_price = await mprice_service.client_price(
             session, merchant_id, variant.id, owner_price
         )
+        if (variant.price_mode == "robux" or quote) and quote != [str(int(unit_price * qty * 100))]:
+            await call.answer("Цена изменилась. Откройте номинал заново.", show_alert=True)
+            return
         await order_service.ensure_user(
             session,
             user_id=call.from_user.id,

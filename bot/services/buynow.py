@@ -87,9 +87,11 @@ async def _settle(session, topup: TopUp, suppliers: dict, config) -> Optional[Bu
         tid = topup.id
         ref = (intent.get("fields") or {}).get("gp_ref")
         try:
-            if topup.merchant_id or not ref or Decimal(intent["unit_price"]) != gamepass.PRICE:
+            if topup.merchant_id or not ref:
                 raise ValueError("Invalid Game Pass intent")
-            order = await gamepass.purchase(session, topup.user_id, variant, int(intent["qty"]), ref)
+            order = await gamepass.purchase(
+                session, topup.user_id, variant, int(intent["qty"]), ref,
+                quoted=intent["unit_price"], paid_intent=True)
             topup.buy_order_id = order.id
             await session.commit()
             return BuyOutcome("gamepass", order_id=order.id)

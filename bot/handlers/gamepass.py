@@ -26,6 +26,7 @@ class Purchase(StatesGroup):
 async def ask(call: CallbackQuery, db: Database, state: FSMContext):
     pid = int(call.data.split(":")[1])
     async with db.session() as session:
+        price = await gamepass.rate(session)
         bounds = await gamepass.limits(session, pid)
         if not bounds or not await gamepass.variant_for(session, pid):
             await call.answer("Товар недоступен", show_alert=True)
@@ -36,7 +37,7 @@ async def ask(call: CallbackQuery, db: Database, state: FSMContext):
     kb.button(text="⬅️ Назад", callback_data=f"prod:{pid}")
     await call.message.answer(
         f"Введите количество Robux от {bounds[0]} до {bounds[1]}.\n"
-        "1 Robux = 0,75 ₽. После оплаты создайте Game Pass для получения Robux.",
+        f"1 Robux = {texts.rub(price)}. После оплаты создайте Game Pass для получения Robux.",
         reply_markup=kb.as_markup())
     await call.answer()
 
@@ -47,6 +48,7 @@ async def quote(message: Message, db: Database, state: FSMContext):
     raw = (message.text or "").strip()
     qty = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 10 else 0
     async with db.session() as session:
+        price = await gamepass.rate(session)
         bounds = await gamepass.limits(session, pid)
         if not bounds:
             await state.clear()
@@ -57,7 +59,7 @@ async def quote(message: Message, db: Database, state: FSMContext):
             return
         funds = await balance.get_balance(session, message.from_user.id)
     ref = orders.new_client_ref()
-    await state.update_data(gp_qty=qty, gp_ref=ref)
+    await state.update_data(gp_qty=qty, gp_ref=ref, gp_price=str(price))
     await state.set_state(Purchase.confirm)
     kb = InlineKeyboardBuilder()
     kb.button(text="✅ Оплатить", callback_data=f"gppay:{ref}")
@@ -65,7 +67,7 @@ async def quote(message: Message, db: Database, state: FSMContext):
     kb.button(text="⬅️ Назад", callback_data=f"prod:{pid}")
     kb.adjust(1)
     await message.answer(
-        f"🎮 <b>Game Pass · {qty} Robux</b>\nК оплате {texts.rub(gamepass.PRICE * qty)}\n"
+        f"🎮 <b>Game Pass · {qty} Robux</b>\nК оплате {texts.rub(price * qty)}\n"
         f"Баланс {texts.rub(funds)}\nПосле оплаты откроется активация без кода.",
         reply_markup=kb.as_markup())
 
@@ -74,9 +76,10 @@ async def quote(message: Message, db: Database, state: FSMContext):
 async def pay(call: CallbackQuery, db: Database, state: FSMContext, config: BotConfig):
     data = await state.get_data()
     ref = call.data.split(":")[1]
-    if await state.get_state() != Purchase.confirm.state or data.get("gp_ref") != ref:
+    if await state.get_state() != Purchase.confirm.state or data.get("gp_ref") != ref or "gp_price" not in data:
         await call.answer("Подтверждение устарело. Проверьте заказы в профиле.", show_alert=True)
         return
+    price = gamepass.parse_rate(data["gp_price"])
     qty, uid = data["gp_qty"], call.from_user.id
     async with db.session() as session:
         variant = await gamepass.variant_for(session, data["gp_pid"])
@@ -86,13 +89,13 @@ async def pay(call: CallbackQuery, db: Database, state: FSMContext, config: BotC
         vid = variant.id
         try:
             await orders.ensure_user(session, uid, call.from_user.username, call.from_user.full_name)
-            order = await gamepass.purchase(session, uid, variant, qty, ref)
+            order = await gamepass.purchase(session, uid, variant, qty, ref, quoted=price)
             await session.commit()
         except orders.InsufficientBalance:
             await session.rollback()
             await state.clear()
-            await buynow.offer(call, db, config, state, variant_id=vid, unit_price=gamepass.PRICE,
-                               owner_price=gamepass.PRICE, qty=qty, user_id=uid,
+            await buynow.offer(call, db, config, state, variant_id=vid, unit_price=price,
+                               owner_price=price, qty=qty, user_id=uid,
                                merchant_id=HEAD_MERCHANT_ID, title=f"Game Pass · {qty} Robux",
                                fields={"gp_ref": ref})
             return

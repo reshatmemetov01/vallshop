@@ -79,6 +79,8 @@ def price_rub_value(
     """
     manual = getattr(variant, "price_rub", None)
     if manual is not None:
+        if getattr(variant, "price_mode", None) == "robux":
+            return quantize_money(manual)
         return round_price_rub(manual)
     return usd_to_rub(sale_price(variant, default_markup_percent))
 

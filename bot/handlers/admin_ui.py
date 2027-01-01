@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from html import escape
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Optional
 
@@ -63,6 +64,8 @@ router.message.filter(IsAdminMsg())
 
 class AdminUI(StatesGroup):
     gp_limits = State()
+    gp_price = State()
+    gp_photo = State()
     add_product = State()
     add_variant = State()
     set_price = State()
@@ -154,6 +157,7 @@ def _panel_kb() -> InlineKeyboardMarkup:
     kb.row(_btn("💱 Курс USDT→₽", "a_rate"), _btn("🛡 VPN", "vpn_home"))
     kb.row(_btn("💳 Пополнение Steam", "steam_home"))
     kb.row(_btn("⭐ Телеграм Звёзды", "stars_home"))
+    kb.row(_btn("🎮 Robux", "robux_home"))
     kb.row(_btn("📢 Канал", "ch:home"))
     kb.row(_btn("⬅️ Меню", "menu"))
     return kb.as_markup()
@@ -993,6 +997,8 @@ async def _variant_card(session, config: BotConfig, variant_id: int, nsgifts=Non
     if getattr(v, "price_mode", None) == smartprice_service.MODE_SMART:
         mk = v.markup_percent if v.markup_percent is not None else 0
         mode = f"💰 умная · наценка {_fmt_rub(mk)}% · плавает от закупа"
+    elif v.price_mode == "robux":
+        mode = "🎮 по курсу Robux"
     elif v.price_rub is not None:
         mode = "📌 фиксированная ₽ (не плавает)"
     elif v.price_usd is not None:
@@ -1439,6 +1445,7 @@ async def msg_add_variant(message: Message, db: Database, state: FSMContext) -> 
             cost_usd=cost, price_usd=price,
         )
         session.add(v)
+        await gamepass.sync_product(session, pid)
         await session.commit()
         vid = v.id
     await state.clear()
@@ -1670,6 +1677,7 @@ async def msg_add_variant_manual(message: Message, db: Database, state: FSMConte
             cost_usd=cost, price_usd=price,
         )
         session.add(v)
+        await gamepass.sync_product(session, pid)
         await session.commit()
         vid = v.id
     await state.clear()
@@ -2782,6 +2790,7 @@ async def msg_var_title(message: Message, db: Database, state: FSMContext) -> No
         v = await session.get(Variant, vid)
         if v:
             v.title = title[:255]
+            await gamepass.sync_product(session, v.product_id)
             await session.commit()
     await state.clear()
     kb = InlineKeyboardBuilder()
@@ -3274,6 +3283,7 @@ channel_post.register(router, prefix="hpost", home_cb="ch:home",
 async def gp_settings(call: CallbackQuery, db: Database, state: FSMContext):
     pid = int(call.data.split(":")[1])
     async with db.session() as session:
+        price = await gamepass.rate(session)
         bounds = await gamepass.limits(session, pid)
     lo, hi = bounds or gamepass.DEFAULT_LIMITS
     await state.set_state(AdminUI.gp_limits)
@@ -3283,11 +3293,11 @@ async def gp_settings(call: CallbackQuery, db: Database, state: FSMContext):
         kb.row(_btn(f"Включить {lo}–{hi}", "agp_default"))
     else:
         kb.row(_btn("Выключить", "agp_off"))
-    kb.row(_btn("⬅️ Назад", f"a_prod:{pid}"))
+    kb.row(_btn("🎮 Robux", "robux_home"), _btn("К товару", f"a_prod:{pid}"))
     await call.message.edit_text(
-        f"🎮 Game Pass · 0,75 ₽ за Robux · {'включено' if bounds else 'выключено'}\n"
+        f"🎮 Game Pass · {texts.rub(price)} за Robux · {'включено' if bounds else 'выключено'}\n"
         "В головном боте появится кнопка «Своё количество» без кодов. "
-        "Готовые номиналы останутся прежними.\n\n"
+        "Готовые номиналы выдаются кодами. После настройки курса в разделе Robux их цены рассчитываются по нему.\n\n"
         f"Чтобы включить или изменить лимиты, отправьте минимум и максимум через пробел. "
         f"Например, <code>{lo} {hi}</code>.", reply_markup=kb.as_markup())
     await call.answer()
@@ -3318,5 +3328,101 @@ async def save_gp_settings(event: Message | CallbackQuery, db: Database, state: 
     await state.clear()
     kb = InlineKeyboardBuilder()
     kb.row(_btn("⬅️ К товару", f"a_prod:{pid}"))
+    kb.row(_btn("🎮 Robux", "robux_home"))
     label = f"{bounds[0]}–{bounds[1]} Robux" if bounds else "выключено"
     await message.answer(f"✅ Своё количество · {label}", reply_markup=kb.as_markup())
+
+
+@router.callback_query(F.data == "robux_home")
+async def robux_home(call: CallbackQuery, db: Database, state: FSMContext):
+    from ..services import settings
+
+    await state.clear()
+    kb = InlineKeyboardBuilder()
+    async with db.session() as session:
+        price = await gamepass.rate(session)
+        linked = await gamepass.linked_products(session)
+        saved = await settings.get(session, gamepass.RATE_KEY)
+        photo = await settings.get(session, "activation_place_photo")
+        kb.row(_btn(f"💰 Цена за 1 Robux · {texts.rub(price)}", "robux_price"))
+        for product in linked:
+            bounds = await gamepass.limits(session, product.id)
+            label = f"{bounds[0]}–{bounds[1]}" if bounds else "выкл"
+            kb.row(_btn(f"⚙️ {product.title[:32]} · {label}", f"agp:{product.id}"))
+            kb.row(_btn(f"📦 Номиналы · {product.title[:32]}", f"a_prod:{product.id}"))
+    kb.row(_btn("➕ Подключить товар", "a_prods"))
+    kb.row(_btn("🖼 Фото Place ID" + (" · есть" if photo else " · нет"), "robux_photo"))
+    kb.row(_btn("🎟 Коды активации", "ac_home"))
+    kb.row(_btn("⬅️ В админку", "a_home"))
+    note = ("Курс применяется к готовым номиналам и своему количеству." if saved else
+            "Сейчас курс действует для своего количества. Сохраните цену, чтобы пересчитать готовые номиналы.")
+    await call.message.edit_text(
+        f"🎮 <b>Robux · Game Pass</b>\n\n1 Robux — {texts.rub(price)}\n{note}\n\n"
+        "⚙️ В настройках товара можно включить своё количество и изменить лимиты. "
+        "Отключение своего количества не отключает пересчёт готовых номиналов.\n\n"
+        "Чтобы подключить товар, откройте его и включите «Robux · Своё количество».",
+        reply_markup=kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data == "robux_price")
+async def robux_price(call: CallbackQuery, db: Database, state: FSMContext):
+    async with db.session() as session:
+        price = await gamepass.rate(session)
+        products = await gamepass.linked_products(session)
+    await state.set_state(AdminUI.gp_price)
+    names = ", ".join(p.title for p in products) or "пока нет"
+    await call.message.edit_text(
+        f"💰 Сейчас 1 Robux стоит {texts.rub(price)}.\n"
+        f"Подключённые товары — {escape(names[:500])}.\n\n"
+        "Отправьте новую цену в рублях, например <code>0,80</code>. "
+        "Она сразу заменит цены готовых номиналов с кодами и цену своего количества. "
+        "Количество Robux берётся из названия номинала. Выставленные счета сохранят прежнюю цену.",
+        reply_markup=_cancel_kb("robux_home"))
+    await call.answer()
+
+
+def robux_back():
+    kb = InlineKeyboardBuilder()
+    kb.row(_btn("🎮 К настройкам Robux", "robux_home"))
+    return kb.as_markup()
+
+
+@router.message(AdminUI.gp_price)
+async def save_robux_price(message: Message, db: Database, state: FSMContext):
+    try:
+        price = gamepass.parse_rate(message.text or "")
+        async with db.session() as session:
+            count, skipped = await gamepass.set_rate(session, price)
+            await session.commit()
+    except ValueError as exc:
+        await message.answer(str(exc), reply_markup=_cancel_kb("robux_home"))
+        return
+    await state.clear()
+    text = f"✅ 1 Robux — {texts.rub(price)}. Пересчитано номиналов — {count}."
+    if skipped:
+        text += (f"\n⚠️ Пропущено — {len(skipped)}. Укажите в названии одно количество, "
+                 "например «100 Robux».\n" + escape(", ".join(skipped)[:600]))
+    await message.answer(text, reply_markup=robux_back())
+
+
+@router.callback_query(F.data == "robux_photo")
+async def robux_photo(call: CallbackQuery, state: FSMContext):
+    await state.set_state(AdminUI.gp_photo)
+    await call.message.edit_text("Пришлите новое фото для инструкции Place ID.",
+                                 reply_markup=_cancel_kb("robux_home"))
+    await call.answer()
+
+
+@router.message(AdminUI.gp_photo)
+async def save_robux_photo(message: Message, db: Database, state: FSMContext):
+    from ..services import settings
+
+    if not message.photo:
+        await message.answer("Отправьте изображение как фото.", reply_markup=_cancel_kb("robux_home"))
+        return
+    async with db.session() as session:
+        await settings.set(session, "activation_place_photo", message.photo[-1].file_id)
+        await session.commit()
+    await state.clear()
+    await message.answer("✅ Фото Place ID сохранено.", reply_markup=robux_back())

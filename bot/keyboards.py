@@ -430,7 +430,7 @@ def review_rating_kb(order_id: int) -> InlineKeyboardMarkup:
 
 
 def quantity_kb(
-    variant_id: int, qty: int, total: Decimal, currency: str, max_qty: int
+    variant_id: int, qty: int, total: Decimal, currency: str, max_qty: int, *, lock_price: bool = False
 ) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     dec = f"qty:{variant_id}:{qty - 1}" if qty > 1 else "noop"
@@ -443,7 +443,7 @@ def quantity_kb(
     kb.row(
         _b(
             f"✅ Купить за {rub(total)}",
-            callback_data=f"confirm:{variant_id}:{qty}",
+            callback_data=f"confirm:{variant_id}:{qty}" + (f":{int(total * 100)}" if lock_price else ""),
             style="success",
         )
     )
